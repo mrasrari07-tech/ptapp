@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"/>
+<title>Persona Tracker</title>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>*{box-sizing:border-box;margin:0;padding:0}body{background:#0d1117;color:#e6edf3;font-family:'Segoe UI',sans-serif}input,textarea,button{font-family:inherit}</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+const SK = "pt_v3";
+const load = () => { try { const r=localStorage.getItem(SK); return r?JSON.parse(r):{persona:null,tasks:[],apiKey:"",chat:[]}; } catch { return {persona:null,tasks:[],apiKey:"",chat:[]}; }};
+const save = d => { try { localStorage.setItem(SK,JSON.stringify(d)); } catch {} };
+
+async function ai(messages, sys, key) {
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${key}`,{
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({system_instruction:{parts:[{text:sys}]},contents:messages.map(m=>({role:m.role==="assistant"?"model":"user",parts:[{text:m.content}]})),generationConfig:{maxOutputTokens:600,temperature:0.9}})
+  });
+  const d = await res.json();
+  if(d.error) throw new Error(d.error.message);
+  return d.candidates?.[0]?.content?.parts?.[0]?.text||"";
+}
+
+function App() {
+  const [pg, setPg] = useState("home");
+  const [persona, setPersona] = useState(null);
+  const [pText, setPText] = useState("");
+  const [tasks, setTasks] = useState([]);
+  const [nt, setNt] = useState(""); const [nd, setNd] = useState("");
+  const [chat, setChat] = useState([]);
+  const [ci, setCi] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [key, setKey] = useState("");
+  const [apiPg, setApiPg] = useState(false);
+  const [notif, setNotif] = useState("default");
+  const [err, setErr] = useState("");
+  const end = useRef(); const ntRef = useRef();
+
+  useEffect(()=>{
+    const d=load();
+    if(d.persona){setPersona(d.persona);setPg("tasks");}
+    if(d.tasks) setTasks(d.tasks);
+    if(d.apiKey) setKey(d.apiKey);
+    if(d.chat) setChat(d.chat);
+    if("Notification"in window) setNotif(Notification.permission);
+  },[]);
+
+  useEffect(()=>{ save({persona,tasks,apiKey:key,chat}); },[persona,tasks,key,chat]);
+  useEffect(()=>{ end.current?.scrollIntoView({behavior:"smooth"}); },[chat]);
+
+  useEffect(()=>{
+    if(ntRef.current) clearInterval(ntRef.current);
+    if(!persona||notif!=="granted"||!key) return;
+    ntRef.current = setInterval(async()=>{
+      const u=tasks.filter(t=>!t.done);
+      if(!u.length) return;
+      const p=u[Math.floor(Math.random()*u.length)];
+      try{
+        const msg=await ai([{role:"user",content:`Remind me about: "${p.title}". 2 sentences max, WhatsApp style.`}],
+          `You are ${persona.name}. ${persona.bio}. Talk like this person.`,key);
+        new Notification(`${persona.name} 💬`,{body:msg,vibrate:[200,100,200]});
+      }catch(e){}
+    },30*60*1000);
+    return ()=>clearInterval(ntRef.current);
+  },[tasks,persona,key,notif]);
+
+  const sys = () => persona ? `You are ${persona.name}. ${persona.bio}. Talk exactly like this person on WhatsApp. Stay in character.` : "";
+
+  async function activate() {
+    if(!pText.trim()) return;
+    if(!key.trim()){setApiPg(true);return;}
+    setBusy(true);setErr("");
+    try{
+      const r=await ai([{role:"user",content:`Extract from this: name, bio (personality/speech style/habits max 150 words), 3 phrases. Return ONLY JSON: {"name":"","bio":"","phrases":["","",""]}\n\n${pText}`}],
+        "Extract personality. Return only valid JSON, no markdown.",key);
+      const p=JSON.parse(r.replace(/```json|```/g,"").trim());
+      setPersona(p);
+      const g=await ai([{role:"user",content:"Introduce yourself briefly and say you'll help track my tasks. WhatsApp style."}],`You are ${p.name}. ${p.bio}. Talk like this person.`,key);
+      setChat([{role:"assistant",content:g,name:p.name}]);
+      setPg("tasks");
+    }catch(e){setErr("Error: "+e.message);}
+    setBusy(false);
+  }
+
+  async function addTask() {
+    if(!nt.trim()) return;
+    const t={id:Date.now(),title:nt,deadline:nd,done:false};
+    setTasks(p=>[...p,t]); setNt("");setNd("");
+    if(persona&&key){
+      setBusy(true);
+      try{
+        const msg=await ai([{role:"user",content:`I added: "${t.title}"${nd?` due ${nd}`:""}.  React, max 2 sentences.`}],sys(),key);
+        setChat(p=>[...p,{role:"assistant",content:msg,name:persona.name}]);
+      }catch(e){setErr(e.message);}
+      setBusy(false);
+    }
+  }
+
+  async function done(id) {
+    const t=tasks.find(x=>x.id===id);
+    setTasks(p=>p.map(x=>x.id===id?{...x,done:true}:x));
+    if(persona&&t&&key){
+      setBusy(true);
+      try{
+        const msg=await ai([{role:"user",content:`I finished: "${t.title}". React proudly, 2 sentences.`}],sys(),key);
+        setChat(p=>[...p,{role:"assistant",content:msg,name:persona.name}]);
+      }catch(e){setErr(e.message);}
+      setBusy(false);
+    }
+  }
+
+  async function send() {
+    if(!ci.trim()||!persona||!key) return;
+    const msg=ci; setCi("");
+    setChat(p=>[...p,{role:"user",content:msg}]);
+    setBusy(true);
+    const ctx=tasks.length?`My tasks: ${tasks.map(t=>`"${t.title}"(${t.done?"done":"pending"})`).join(", ")}`:"No tasks.";
+    const hist=[...chat,{role:"user",content:msg}].slice(-8);
+    try{
+      const r=await ai([...hist.slice(0,-1),{role:"user",content:msg+"\n["+ctx+"]"}],sys(),key);
+      setChat(p=>[...p,{role:"assistant",content:r,name:persona.name}]);
+    }catch(e){setErr(e.message);}
+    setBusy(false);
+  }
+
+  async function nag() {
+    const u=tasks.filter(t=>!t.done); if(!u.length) return;
+    setBusy(true);
+    try{
+      const msg=await ai([{role:"user",content:`Pending:\n${u.map(t=>`- ${t.title}${t.deadline?` (due ${t.deadline})`:""}`).join("\n")}\nNag me in your personality, be real.`}],sys(),key);
+      setChat(p=>[...p,{role:"assistant",content:msg,name:persona.name}]);
+      setPg("chat");
+    }catch(e){setErr(e.message);}
+    setBusy(false);
+  }
+
+  async function enableNotif() {
+    const p=await Notification.requestPermission(); setNotif(p);
+    if(p==="granted") new Notification("On! 🎉",{body:`${persona?.name} will remind you every 30 mins.`});
+  }
+
+  function reset() { if(!confirm("Reset all?")) return; setPersona(null);setTasks([]);setChat([]);setPText("");setPg("home"); }
+
+  const av = persona?`https://api.dicebear.com/7.x/thumbs/svg?seed=${encodeURIComponent(persona.name)}&backgroundColor=1a1a2e`:null;
+  const pend = tasks.filter(t=>!t.done).length;
+  const C = "#e6edf3"; const BG="#0d1117"; const CARD="#161b22"; const BOR="#30363d";
+
+  if(apiPg) return (
+    <div style={{background:BG,minHeight:"100vh",color:C,maxWidth:430,margin:"0 auto",padding:24,display:"flex",flexDirection:"column",gap:16}}>
+      <button onClick={()=>setApiPg(false)} style={{background:"none",border:"none",color:"#58a6ff",cursor:"pointer",textAlign:"left",fontSize:14}}>← Back</button>
+      <div style={{fontSize:20,fontWeight:700}}>🔑 Gemini API Key (Free)</div>
+      <div style={{background:CARD,border:"1px solid #238636",borderRadius:10,padding:14,fontSize:13,color:"#8b949e",lineHeight:1.8}}>
+        ✅ <strong style={{color:"#238636"}}>Free tier</strong> — no credit card!<br/>
+        1. Go to <strong style={{color:"#58a6ff"}}>aistudio.google.com</strong><br/>
+        2. Sign in with Google<br/>
+        3. <strong>Get API Key → Create API Key</strong><br/>
+        4. Paste below (starts with AIza...)
+      </div>
+      <input value={key} onChange={e=>setKey(e.target.value)} placeholder="AIza..." type="password"
+        style={{background:CARD,border:`1px solid ${BOR}`,borderRadius:8,padding:12,color:C,fontSize:14,width:"100%"}}/>
+      <button onClick={()=>{if(key.trim()){setApiPg(false);if(pText.trim())activate();}}} disabled={!key.trim()}
+        style={{background:"#238636",color:"#fff",border:"none",borderRadius:8,padding:14,fontSize:16,fontWeight:700,cursor:"pointer"}}>
+        Save & Continue →
+      </button>
+    </div>
+  );
+
+  return (
+    <div style={{background:BG,minHeight:"100vh",color:C,maxWidth:430,margin:"0 auto"}}>
+      {/* Header */}
+      <div style={{background:CARD,borderBottom:`1px solid ${BOR}`,padding:"12px 16px",display:"flex",alignItems:"center",gap:10,position:"sticky",top:0,zIndex:10}}>
+        {persona&&av?<img src={av} style={{width:38,height:38,borderRadius:"50%"}}/>:<div style={{fontSize:24}}>🧠</div>}
+        <div style={{flex:1}}>
+          <div style={{fontWeight:700,fontSize:15}}>{persona?persona.name:"Persona Tracker"}</div>
+          <div style={{fontSize:11,color:"#8b949e"}}>{persona?`${pend} pending`:"Upload a person to start"}</div>
+        </div>
+        <button onClick={()=>setApiPg(true)} style={{background:key?"#23863622":"#f0883e22",color:key?"#238636":"#f0883e",border:`1px solid ${key?"#23863644":"#f0883e44"}`,borderRadius:6,padding:"4px 10px",fontSize:12,cursor:"pointer"}}>
+          🔑{key?" ✓":""}
+        </button>
+        {persona&&<button onClick={reset} style={{background:"none",border:"none",color:"#8b949e",fontSize:18,cursor:"pointer",marginLeft:4}}>✕</button>}
+      </div>
+
+      {err&&<div style={{background:"#3d1a1a",padding:"10px 16px",fontSize:13,color:"#f85149",display:"flex",justifyContent:"space-between"}}>
+        <span style={{flex:1,wordBreak:"break-word"}}>{err}</span>
+        <button onClick={()=>setErr("")} style={{background:"none",border:"none",color:"#f85149",cursor:"pointer",marginLeft:8}}>✕</button>
+      </div>}
+
+      {persona&&<div style={{display:"flex",borderBottom:`1px solid ${BOR}`,background:CARD}}>
+        {["tasks","chat"].map(s=>(
+          <button key={s} onClick={()=>setPg(s)} style={{flex:1,padding:"10px 0",background:"none",border:"none",color:pg===s?"#58a6ff":"#8b949e",fontWeight:pg===s?700:400,fontSize:13,cursor:"pointer",borderBottom:pg===s?"2px solid #58a6ff":"2px solid transparent"}}>
+            {s==="tasks"?`Tasks${pend>0?` (${pend})`:""}`:(`Chat with ${persona.name.split(" ")[0]}`)}
+          </button>
+        ))}
+      </div>}
+
+      {pg==="home"&&<div style={{padding:24,display:"flex",flexDirection:"column",alignItems:"center",gap:20,paddingTop:50}}>
+        <div style={{fontSize:56}}>🧠</div>
+        <div style={{fontSize:22,fontWeight:700,textAlign:"center"}}>Persona Task Tracker</div>
+        <div style={{color:"#8b949e",textAlign:"center",fontSize:14,lineHeight:1.7}}>Upload a .txt file with someone's WhatsApp messages. The app becomes them — reacting and reminding you in their voice.</div>
+        {!key&&<div style={{background:"#1c1f26",border:"1px solid #f0883e44",borderRadius:10,padding:16,width:"100%"}}>
+          <div style={{color:"#f0883e",fontWeight:600,fontSize:14,marginBottom:6}}>⚠️ Gemini API Key Needed</div>
+          <div style={{color:"#8b949e",fontSize:13,marginBottom:10}}>Free from aistudio.google.com</div>
+          <button onClick={()=>setApiPg(true)} style={{background:"#f0883e",color:"#fff",border:"none",borderRadius:6,padding:"10px",fontSize:14,fontWeight:700,cursor:"pointer",width:"100%"}}>Set Up Free API Key →</button>
+        </div>}
+        <button onClick={()=>setPg("upload")} style={{background:"#238636",color:"#fff",border:"none",borderRadius:8,padding:14,fontSize:16,fontWeight:700,cursor:"pointer",width:"100%"}}>Upload Person's File →</button>
+      </div>}
+
+      {pg==="upload"&&<div style={{padding:20,display:"flex",flexDirection:"column",gap:16}}>
+        <button onClick={()=>setPg("home")} style={{background:"none",border:"none",color:"#58a6ff",cursor:"pointer",textAlign:"left",fontSize:14}}>← Back</button>
+        <div style={{fontWeight:700,fontSize:18}}>Upload Person's Details</div>
+        <div style={{color:"#8b949e",fontSize:13,lineHeight:1.6}}>Export a WhatsApp chat or write personality notes. Save as .txt and upload below.</div>
+        <label style={{border:"2px dashed #30363d",borderRadius:10,padding:28,textAlign:"center",color:"#8b949e",fontSize:14,display:"block",background:CARD}}>
+          {pText?"✅ File loaded!":"📁 Tap to pick .txt file"}
+          <input type="file" accept=".txt,text/plain" onChange={e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=ev=>setPText(ev.target.result);r.readAsText(f);}} style={{display:"block",marginTop:12,width:"100%",color:"#8b949e",fontSize:13}}/>
+        </label>
+        <div style={{color:"#8b949e",fontSize:13,textAlign:"center"}}>— or paste directly —</div>
+        <textarea value={pText} onChange={e=>setPText(e.target.value)} placeholder="Paste WhatsApp messages or personality notes..." rows={7}
+          style={{background:CARD,border:`1px solid ${BOR}`,borderRadius:8,padding:12,color:C,fontSize:13,resize:"vertical",width:"100%"}}/>
+        <button onClick={activate} disabled={busy||!pText.trim()} style={{background:busy?"#21262d":key?"#238636":"#f0883e",color:"#fff",border:"none",borderRadius:8,padding:14,fontSize:16,fontWeight:700,cursor:"pointer"}}>
+          {busy?"Reading personality...":key?"Activate Persona →":"Set API Key First →"}
+        </button>
+      </div>}
+
+      {pg==="tasks"&&persona&&<div style={{padding:16,display:"flex",flexDirection:"column",gap:12,paddingBottom:30}}>
+        <div style={{background:CARD,borderRadius:10,padding:14,border:`1px solid ${BOR}`}}>
+          <div style={{fontWeight:600,fontSize:13,marginBottom:10,color:"#8b949e"}}>ADD TASK</div>
+          <input value={nt} onChange={e=>setNt(e.target.value)} onKeyDown={e=>e.key==="Enter"&&addTask()} placeholder="What do you need to do?"
+            style={{width:"100%",background:BG,border:`1px solid ${BOR}`,borderRadius:6,padding:"10px 12px",color:C,fontSize:14,marginBottom:8}}/>
+          <input type="date" value={nd} onChange={e=>setNd(e.target.value)}
+            style={{width:"100%",background:BG,border:`1px solid ${BOR}`,borderRadius:6,padding:"10px 12px",color:"#8b949e",fontSize:13,marginBottom:10}}/>
+          <button onClick={addTask} disabled={busy||!nt.trim()} style={{width:"100%",background:"#238636",color:"#fff",border:"none",borderRadius:6,padding:10,fontSize:14,fontWeight:700,cursor:"pointer"}}>
+            {busy?"Reacting...":"+ Add Task"}
+          </button>
+        </div>
+        {pend>0&&<button onClick={nag} disabled={busy} style={{background:"#1f6feb",color:"#fff",border:"none",borderRadius:8,padding:12,fontSize:14,fontWeight:700,cursor:"pointer"}}>
+          💬 Ask {persona.name.split(" ")[0]} to nag me
+        </button>}
+        {tasks.length===0&&<div style={{color:"#8b949e",textAlign:"center",padding:40,fontSize:14}}>No tasks yet!</div>}
+        {tasks.map(t=>(
+          <div key={t.id} style={{background:CARD,border:`1px solid ${t.done?"#238636":BOR}`,borderRadius:10,padding:14,opacity:t.done?0.55:1}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+              <div style={{flex:1}}>
+                <div style={{fontWeight:600,fontSize:14,textDecoration:t.done?"line-through":"none",color:t.done?"#8b949e":C}}>{t.title}</div>
+                {t.deadline&&<div style={{fontSize:12,color:"#8b949e",marginTop:4}}>📅 {t.deadline}</div>}
+              </div>
+              {!t.done
+                ?<button onClick={()=>done(t.id)} disabled={busy} style={{background:"#238636",color:"#fff",border:"none",borderRadius:6,padding:"6px 12px",fontSize:12,cursor:"pointer",marginLeft:10,whiteSpace:"nowrap"}}>✓ Done</button>
+                :<div style={{color:"#238636",fontSize:20,marginLeft:10}}>✓</div>}
+            </div>
+          </div>
+        ))}
+        <div style={{marginTop:8}}>
+          {notif!=="granted"
+            ?<button onClick={enableNotif} style={{width:"100%",background:"#21262d",color:"#8b949e",border:`1px solid ${BOR}`,borderRadius:8,padding:12,fontSize:13,cursor:"pointer"}}>
+              🔔 Enable notifications so {persona.name.split(" ")[0]} reminds you
+            </button>
+            :<div style={{color:"#238636",fontSize:12,textAlign:"center"}}>✅ Notifications on — pings every 30 mins</div>}
+        </div>
+      </div>}
+
+      {pg==="chat"&&persona&&<div style={{display:"flex",flexDirection:"column",height:"calc(100vh - 105px)"}}>
+        <div style={{flex:1,overflowY:"auto",padding:16,display:"flex",flexDirection:"column",gap:12}}>
+          {chat.map((m,i)=>(
+            <div key={i} style={{display:"flex",justifyContent:m.role==="user"?"flex-end":"flex-start"}}>
+              {m.role==="assistant"&&av&&<img src={av} style={{width:30,height:30,borderRadius:"50%",marginRight:8,flexShrink:0,alignSelf:"flex-end"}}/>}
+              <div style={{maxWidth:"78%",padding:"10px 14px",borderRadius:m.role==="user"?"18px 18px 4px 18px":"18px 18px 18px 4px",background:m.role==="user"?"#1f6feb":"#21262d",fontSize:14,lineHeight:1.5}}>
+                {m.role==="assistant"&&<div style={{fontSize:11,color:"#8b949e",marginBottom:4}}>{m.name}</div>}
+                {m.content}
+              </div>
+            </div>
+          ))}
+          {busy&&<div style={{display:"flex",alignItems:"center",gap:8}}>
+            {av&&<img src={av} style={{width:30,height:30,borderRadius:"50%"}}/>}
+            <div style={{background:"#21262d",padding:"10px 14px",borderRadius:"18px 18px 18px 4px",fontSize:14,color:"#8b949e"}}>typing...</div>
+          </div>}
+          <div ref={end}/>
+        </div>
+        <div style={{padding:"12px 16px",borderTop:`1px solid ${BOR}`,background:CARD,display:"flex",gap:8}}>
+          <input value={ci} onChange={e=>setCi(e.target.value)} onKeyDown={e=>e.key==="Enter"&&send()} placeholder={`Message ${persona.name.split(" ")[0]}...`}
+            style={{flex:1,background:BG,border:`1px solid ${BOR}`,borderRadius:20,padding:"10px 16px",color:C,fontSize:14}}/>
+          <button onClick={send} disabled={busy||!ci.trim()} style={{background:"#1f6feb",color:"#fff",border:"none",borderRadius:"50%",width:42,height:42,fontSize:18,cursor:"pointer",flexShrink:0}}>↑</button>
+        </div>
+      </div>}
+    </div>
+  );
+}
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
